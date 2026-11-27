@@ -1,95 +1,101 @@
-# Peacekeeper Android recovery — original vs Android port
+# Peacekeeper Android strength recovery — source audit
 
-## Source revisions compared
+## Supplied source snapshots
 
-- Original: `peacekeeper-main(original).zip`, archive commit `e5100c7ef87305c2a8ca07002d06a2031fa401e2`.
-- Android-added: `peacekeeper-main (android-added).zip`, archive commit `4c28e277cd112047b1f79960efb647169452e8f1`.
-- The source-tree diff shows the Android-added archive changes only `Makefile`, `src/main.cpp`, and `src/simd.h`, adds `src/stack_thread.h`, and adds an Android workflow. Search/evaluation implementation files outside those areas are unchanged.
+- Original source archive: `peacekeeper-main(main).zip` (nested in the uploaded
+  `Peacekeeper.zip`).
+- Android source archive: `peacekeeper-main (android).zip`.
+- The core source diff changes `Makefile`, `src/main.cpp`, and `src/simd.h`,
+  and adds `src/stack_thread.h`. Search, move generation, pruning, reductions,
+  history updates, time management, handcrafted evaluation, NNUE feature
+  indexing, accumulator updates, and network-loading code are otherwise the
+  same in the two snapshots.
 
-## Trained network identity
+## NNUE identity and placeholder detection
 
-Both supplied archives DO contain `src/default.nn`. They are byte-for-byte identical:
+The Android source's build scripts pin the repository network to SHA-256:
 
-- Size: **18,883,588 bytes**.
-- SHA-256: `13cc994d1ce31406f3000d4013b8a41c8ab47e4baa3ee3a54562e208de2c5e7b`.
+`4e65641f0a32034822d514f959a7ac101cc70491fb4dfdd4a8368a9c6e7524d8`
 
-The Android build script now checks both size and SHA-256. Keep this exact network in the repository. The modified-files-only ZIP intentionally does not replace it; the complete-source ZIP retains it.
+A successful run of that strict build script must have used a file with this
+exact hash. Keep the existing trained model in the repository.
 
-## Findings
+The original-source ZIP does contain `src/default.nn` with size 18,883,588
+bytes, but its SHA-256 is `29b747e32c3e760af9ada91e42abc51383d9c1d9409508894fcf302d0e75c25b` and every 16-bit value in the file is
+zero. This is not a usable trained network; it is a placeholder in the upload.
+It must not be copied over the active repository model. An older note in the
+Android tree mentions `13cc...`, but the successful build script's actual pin
+is `4e65641f0a32034822d514f959a7ac101cc70491fb4dfdd4a8368a9c6e7524d8`. The recovery scripts preserve that exact pin and do not replace or
+download the network.
 
-### 1. The stack issue is real, and the stack fix is strength-neutral
+This means the source archives do not provide a reliable original trained
+network for a direct original-vs-Android strength comparison. Preserve the
+known working repository model and use its SHA from build metadata for all
+future tests.
 
-`NNUE` contains `std::array<Accumulator, 128>`. Each `Accumulator` contains two 1536-element `int16_t` arrays. The measured `sizeof(NNUE)` is **786,436 bytes** (about 768 KiB). `iterative_deepening()` originally constructs `NNUE nnue` as a local variable on the search worker's stack. That consumes most of a typical 1 MiB Android pthread stack before recursive PVS/quiescence frames and other locals are counted.
+## Stack and threading changes
 
-The upstream Makefile's `-Wl,--stack,33554432` and the MSVC linker pragma indicate a 32 MiB stack intention for the executable, but they do not set the default stack size of every Android `std::thread`. The Android port's `StackThread` uses `pthread_attr_setstacksize()` to give engine-owned POSIX threads a 32 MiB stack. This is a crash-prevention change; it does not change pruning, reductions, extensions, move ordering, evaluation weights, or time management.
+`sizeof(NNUE)` is about 786 KiB. The Android port moves the local NNUE object
+from the search worker stack to heap storage and gives Android worker threads
+a 32 MiB pthread stack. These are crash-prevention changes: the NNUE object's
+contents and lifetime are preserved, and the stack size does not reduce search
+depth or prune additional nodes. The custom pthread wrapper is gated to
+`__ANDROID__`; Windows, Linux, and macOS retain `std::thread`. Keep the 32 MiB
+setting for now because it resolved the reported stack crash. A later stress test
+may identify a smaller safe value, but changing it is not a strength fix.
 
-This recovery retains the 32 MiB stack and additionally moves the ~786 KiB NNUE local in `iterative_deepening()` and the `eval` command to `std::make_unique<NNUE>()`. The object remains alive for the complete search/evaluation call; only its storage location changes. The wrapper falls back to `std::thread` on Windows so the original Windows build is not broken by the POSIX header.
+A large pthread stack reserves more address space per worker. It does not mean
+32 MiB of RAM is immediately committed per thread, but very high thread counts
+should still be checked for device memory/resource pressure.
 
-### 2. No search-strength change appears in the source diff
+## NEON NNUE path
 
-The diff does not alter PVS, quiescence, pruning, reductions, search extensions, history tables, time management, evaluation constants, or NNUE weights. The Android additions replace thread creation to assign a larger stack and add a separate NEON backend.
+The original Android NEON output loop emulated pairwise signed 16-bit multiply
+with two widening multiplies, a pairwise add, and a separate accumulation add.
+The recovery uses four independent 32-bit accumulators with `SMLAL`/`SMLAL2`
+(`vmlal_s16`/`vmlal_high_s16`) to accumulate low and high half-products
+directly. The clamp `[0, 181]`, exact signed-16 activation square, weights,
+bias, scale, and integer divisions are unchanged. The x86 SIMD path and scalar
+fallback are unchanged. The new NEON grouping is equivalent modulo the same
+32-bit accumulation semantics; it is an optimization, not a new evaluation
+formula. No DotProd or 8-bit approximation is introduced.
 
-The Android Makefile retains the original performance-relevant options `-O3`, `-ffast-math`, `-DNDEBUG`, and `-pthread`; it replaces the desktop-only `-march=native` / `-static` / Windows stack linker option with an Android-compatible target. The Android build adds `-fno-strict-aliasing` because the existing NNUE SIMD interface type-puns its aligned integer buffers as vector registers.
+## Build configuration
 
-### 3. NEON arithmetic matches the scalar/x86 operations
+- Android NDK r27c (`27.2.12479018`), API 24, AArch64 NEON.
+- `-O3 -ffast-math -DNDEBUG -pthread`, preserving original optimization flags.
+- Android-only `-march=armv8-a+simd` and `-fno-strict-aliasing`.
+- Host Makefile retains desktop `-march=native` and static-link flags; Windows
+  executable suffix and 32 MiB executable stack option are preserved.
+- 32 MiB pthread stack is Android-only.
 
-The ARM backend maps the signed-16-bit operations to AArch64 NEON:
+## Verification actually performed
 
-- accumulator ADD/SUB: `vaddq_s16` / `vsubq_s16`;
-- clipped activation square: `vmulq_s16`;
-- signed widening multiply: `vmull_s16` on low and high halves;
-- pairwise 32-bit accumulation: `vpaddq_s32`;
-- final four-lane sum: `vaddvq_s32`.
+- The placeholder network in the uploaded original ZIP was inspected: all 9,441,794
+  16-bit values are zero. It is excluded from both recovery ZIPs.
+- AArch64 Clang isolated-kernel compilation; generated assembly contains
+  `SMLAL`/`SMLAL2` and horizontal reduction.
+- 300 randomized NNUE dot-product comparisons matched the previous pairwise
+  accumulation modulo 2^32.
+- Android pthread wrapper smoke test on POSIX host passed.
+- Host source builds/UCI smoke tests and perft 4 passed; however, the locally
+  supplied original model is a zero placeholder, so these are not evidence of
+  trained-network playing strength or Android NEON runtime parity.
+- Shell script syntax, workflow YAML, and ZIP integrity checks passed.
 
-The hidden width is 1536, divisible by the NEON eight-lane width. The `register_madd_16` layout matches the adjacent-pair sums from `_mm256_madd_epi16` / `_mm512_madd_epi16`. Clipped activation values are at most 181, so `181*181=32761` fits in signed 16-bit. There is no SDOT/Dotprod implementation here; the network uses signed 16-bit arithmetic.
+The complete Android NDK build and runtime test on the phone were not run in
+this environment. Do not call playing strength restored until the resulting
+Android binary is tested on-device.
 
-Checks completed:
+## How to verify strength fairly
 
-- A 1,000-case randomized arithmetic reference test passes for accumulator updates and the NNUE output accumulation.
-- A second reference test using the actual trained network's hidden weights passes 100 randomized NNUE output cases modulo the 32-bit accumulator semantics.
-- Isolated AArch64 Clang code generation emits 8x16-bit `add`/`sub`, signed widening multiply, pairwise add, and horizontal add instructions.
+1. Confirm the Android artifact reports the pinned SHA in `dist/default.nn.sha256`
+   and `dist/build-metadata.txt`.
+2. Compare old and recovered Android builds on the same device with the same
+   network SHA, `Threads=1`, Hash size, options, and fixed node limit.
+3. Compare scores, PV, and bestmove at fixed nodes; compare NPS separately.
+4. Only after fixed-node parity should you run matched-color tournament games
+   at the intended time control.
 
-These checks support arithmetic equivalence. They do not measure the NEON implementation's NPS on the Galaxy A16.
-
-### 4. Real-network host differential isolates the stack/heap change
-
-Original and recovery trees were compiled on the same Linux host in scalar mode (`-march=x86-64`) with the same C++17/O3/fast-math flags and the identical trained network SHA above. This avoids comparing two different host SIMD widths and isolates the Android thread/heap-storage changes.
-
-Fixed-depth UCI searches returned identical depth-by-depth scores, node counts, PVs, and best moves for:
-
-- start position through depth 7;
-- a middlegame FEN through depth 7;
-- an endgame FEN through depth 8 in the first successful comparison run.
-
-Elapsed milliseconds and NPS naturally differed between runs due to host scheduling and startup overhead; the search data (scores/nodes/PV/bestmove) matched. This shows the thread-stack and heap-allocation changes do not weaken the search in fixed-node/depth comparisons.
-
-### 5. What is and is not established about the reported strength drop
-
-**The larger stack is not a plausible cause of lower playing strength.** It only prevents stack exhaustion. Moving NNUE storage to the heap is also behavior-preserving.
-
-**The NEON implementation has no identified arithmetic mismatch** and its integer operations are equivalent to the x86/scalar formulation. However, fixed-depth tests above were run on host scalar binaries, not on the actual Android NEON executable. The Android NEON binary still needs a GitHub Actions build and an on-device fixed-node comparison.
-
-For the remaining strength investigation, compare these on the same phone and with the same `src/default.nn` SHA, `Threads=1`, Hash size, position set, and engine options:
-
-1. fixed-node or fixed-depth results (detects any evaluation/search divergence);
-2. NPS on the same positions (detects speed loss);
-3. only then fixed-time match results (measures practical strength).
-
-If fixed-node scores and PVs match but fixed-time Elo differs, investigate throughput and time management rather than search logic. A different NNUE SHA, thread count, Hash size, or compile flags invalidates the comparison.
-
-## Android build design
-
-- Android NDK r27c `27.2.12479018`.
-- API 24, AArch64 baseline NEON (`-march=armv8-a+simd`).
-- C++17, `-O3 -ffast-math -DNDEBUG -pthread -fno-strict-aliasing`.
-- One Android UCI executable; no GUI.
-- The workflow downloads the official NDK directly and is manual (`workflow_dispatch`).
-- The build script validates the exact trained network size and SHA-256, AArch64 PIE ELF, NEON instructions in `nnue.o`, and absence of `libc++_shared.so`.
-
-## Remaining verification
-
-- Actual NDK r27c GitHub Actions build: **pending**.
-- Galaxy A16 UCI runtime: **pending**.
-- On-device NEON fixed-node comparison against the original scalar build: **pending**.
-
-Do not call this build strength-restored until those device-level comparisons and tournament testing are completed.
+If fixed-node results match but fixed-time match results differ, investigate
+throughput and time management rather than the stack-size value itself.

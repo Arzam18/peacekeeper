@@ -1,10 +1,25 @@
-Peacekeeper Android ARM64 NEON — fork network checksum correction
+Peacekeeper Android ARM64/NEON strength-recovery patch
 
-Upload these changed files to the root of the Peacekeeper repository, preserving paths:
- - scripts/build-android.sh
- - scripts/diagnose-network.sh
- - ANDROID-ARM64-COMPILATION.md
+Apply these repository-relative paths to the Android source tree:
 
-The current `Arzam18/peacekeeper` fork network `src/default.nn` was confirmed in commit `883249d17e0ec5b3d0f8efa77e9a8fec3d7eab05`. It is 18,883,588 bytes and has SHA-256 `4e65641f0a32034822d514f959a7ac101cc70491fb4dfdd4a8368a9c6e7524d8`. The old pin (`13cc994d...`) referred to a different network revision and is replaced with this exact fork network identity.
+- Makefile
+- .github/workflows/android.yml
+- build-android.sh
+- scripts/build-android.sh
+- scripts/diagnose-network.sh
+- scripts/README.md
+- src/nnue.cpp (fused NEON SMLAL/SMLAL2 accumulation)
+- src/simd.h (NEON fused widening-MAC helper)
+- src/stack_thread.h (custom 32 MiB stack only on Android)
+- ANDROID-ARM64-COMPILATION.md
+- ANDROID_NETWORK_HASH_FIX.md
+- ANDROID_COMPARISON_AND_BUILD_NOTES.md
+- ANDROID-STRENGTH-RECOVERY.md
+- MODIFIED-FILES.txt
 
-The build remains strict: it checks both size and SHA-256 and will fail on any different model. The build metadata also records the checked-out Git remote and commit. No network file is included or overwritten by this patch.
+Required existing repository network size: 18,883,588 bytes
+Required existing repository network SHA-256: 4e65641f0a32034822d514f959a7ac101cc70491fb4dfdd4a8368a9c6e7524d8
+
+Do not replace `src/default.nn` with the zero-filled file in the original-source
+ZIP. The patch preserves the already-working repository network and pins both
+build scripts to its expected hash.

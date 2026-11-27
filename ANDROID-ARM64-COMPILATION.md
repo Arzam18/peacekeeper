@@ -14,11 +14,16 @@ This guide documents the baseline Android ARM64 build for the Peacekeeper source
 - Build script: `scripts/build-android.sh`
 - GitHub Actions workflow: `.github/workflows/android.yml`
 
-The verified network source is [`Arzam18/peacekeeper/src/default.nn`](https://github.com/Arzam18/peacekeeper/blob/main/src/default.nn). In the diagnostics run, it was tracked in commit `883249d17e0ec5b3d0f8efa77e9a8fec3d7eab05`, with 18,883,588 bytes and SHA-256:
+The Android source's successful build configuration pins the repository's
+trained `src/default.nn` to SHA-256:
 
 `4e65641f0a32034822d514f959a7ac101cc70491fb4dfdd4a8368a9c6e7524d8`
 
-The build now pins this fork network identity. Do not create a dummy model, substitute another network, or silently download weights. The build stops if `src/default.nn` is absent or does not match the pinned size and checksum. If the network is intentionally changed later, verify the new model against the matching source before updating the pin.
+Keep this tracked model in the repository. The original-source archive uploaded
+for comparison also contains a same-sized `src/default.nn`, but inspection
+shows it is entirely zero-filled (SHA-256 `29b747e32c3e760af9ada91e42abc51383d9c1d9409508894fcf302d0e75c25b`); it is a placeholder
+and must not be used. The Android build hard-checks the active repository hash
+before compiling and never downloads or substitutes weights.
 
 ## Toolchain
 
@@ -70,11 +75,11 @@ The ARM implementation uses actual intrinsics:
 - `vaddq_s16` / `vsubq_s16` — 8-lane signed 16-bit accumulator updates;
 - `vminq_s16` / `vmaxq_s16` — signed 16-bit clipping;
 - `vmulq_s16` — 8-lane signed 16-bit multiply;
-- `vmull_s16` — widening signed 16-bit multiply;
-- `vpaddq_s32` — pairwise 32-bit accumulation;
-- `vaddvq_s32` — horizontal 32-bit reduction.
+- `vmulq_s16` — exact low-16-bit activation square (the clipped range 0–181 squares without overflow);
+- `vmlal_s16` / `vmlal_high_s16` — fused widening signed 16-bit multiply-accumulate into four 32-bit lanes;
+- `vaddvq_s32` — final horizontal 32-bit reduction.
 
-The build script disassembles `nnue.o` and fails if the expected NEON arithmetic instruction families are absent. This is stronger evidence than checking compiler flags or preprocessor macros alone.
+The Android NNUE output kernel uses four independent 32-bit accumulators and SMLAL/SMLAL2 instructions. The 32 MiB custom pthread stack is now gated to `__ANDROID__`; Windows, Linux, and macOS retain their standard `std::thread` stack behavior. This removes the previous `SMULL + ADDP + ADD` intermediate sequence and reduces dependency-chain pressure while preserving the same sum modulo 2^32. The x86 AVX2/AVX-512 path and scalar fallback are unchanged. The build script disassembles `nnue.o` and fails if the expected NEON arithmetic instruction families are absent. It also refuses to build with a different NNUE hash.
 
 ## Build outputs
 

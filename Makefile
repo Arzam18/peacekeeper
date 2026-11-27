@@ -1,23 +1,31 @@
 EXE = peacekeeper-dev
 EVALFILE = src/default.nn
-
 SOURCES := src/*.cpp
 
 CXX ?= g++
-
-CXXFLAGS := -std=c++17 -O3 -ffast-math -DNDEBUG -pthread -fno-strict-aliasing \
+CXXFLAGS := -pthread -std=c++17 -O3 -ffast-math -DNDEBUG \
 	-DVERSION=-1 -DNETWORK_FILE=\"$(EVALFILE)\"
+LINKER :=
+SUFFIX :=
 
-LINKER := -lm
-
-# Desktop x86 builds can still use the host CPU.
-ifeq ($(ANDROID),1)
-CXXFLAGS += -march=armv8-a+simd
+ifeq ($(OS),Windows_NT)
+	SUFFIX := .exe
 else
-CXXFLAGS += -march=native
+	LINKER := -lm
 endif
 
-OUT := $(EXE)
+ifeq ($(ANDROID),1)
+	# The Android workflow uses the NDK API-24 compiler and baseline NEON.
+	CXXFLAGS += -march=armv8-a+simd -fno-strict-aliasing
+else
+	# Keep the original desktop performance/link behavior.
+	CXXFLAGS += -march=native -static
+	ifeq ($(OS),Windows_NT)
+		CXXFLAGS += -Wl,--stack,33554432
+	endif
+endif
+
+OUT := $(EXE)$(SUFFIX)
 
 $(EXE): $(SOURCES)
 	$(CXX) $^ $(CXXFLAGS) -o $(OUT) $(LINKER)

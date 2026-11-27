@@ -49,9 +49,8 @@ NETWORK="$ROOT/src/default.nn"
 if [[ ! -f "$NETWORK" ]]; then
   cat >&2 <<'EOF'
 ERROR: src/default.nn is missing.
-The supplied source archives omit the network file. Restore the intended
-trained network at src/default.nn from your Peacekeeper repository/release.
-This build intentionally will not download, substitute, or generate weights.
+Restore the tracked Peacekeeper network at src/default.nn before building.
+This script will not download, substitute, or generate weights.
 EOF
   exit 3
 fi
@@ -61,13 +60,13 @@ if [[ "$ACTUAL_NET_BYTES" != "$EXPECTED_NET_BYTES" ]]; then
   exit 3
 fi
 ACTUAL_NET_SHA256="$(sha256sum "$NETWORK" | awk '{print $1}')"
-if [[ "$ACTUAL_NET_SHA256" != "$EXPECTED_NET_SHA256" ]]; then
-  echo "ERROR: src/default.nn SHA-256 does not match the known Peacekeeper network." >&2
+if [[ "${ACTUAL_NET_SHA256,,}" != "${EXPECTED_NET_SHA256,,}" ]]; then
+  echo "ERROR: src/default.nn does not match the expected active Peacekeeper repository network." >&2
   echo "Expected: $EXPECTED_NET_SHA256" >&2
   echo "Actual:   $ACTUAL_NET_SHA256" >&2
   exit 3
 fi
-echo "PASS: repository NNUE matches the pinned Peacekeeper network SHA-256."
+echo "PASS: NNUE matches the expected active repository network SHA-256."
 
 mkdir -p "$OBJ_DIR" "$DIST_DIR"
 printf '%s  %s\n' "$ACTUAL_NET_SHA256" 'src/default.nn' > "$DIST_DIR/default.nn.sha256"
@@ -146,8 +145,8 @@ for pattern in \
   '[[:space:]]smin[[:space:]]+v[0-9]+\.8h' \
   '[[:space:]]smax[[:space:]]+v[0-9]+\.8h' \
   '[[:space:]]mul[[:space:]]+v[0-9]+\.8h' \
-  '[[:space:]]smull2?[[:space:]]+v[0-9]+\.4s' \
-  '[[:space:]]addp[[:space:]]+v[0-9]+\.4s' \
+  '[[:space:]]smlal[[:space:]]+v[0-9]+\.4s' \
+  '[[:space:]]smlal2[[:space:]]+v[0-9]+\.4s' \
   '[[:space:]]addv[[:space:]]+s[0-9]+,[[:space:]]v[0-9]+\.4s'; do
   if ! grep -Eiq "$pattern" "$DIST_DIR/nnue-neon-disassembly.txt"; then
     echo "ERROR: expected NEON NNUE instruction pattern not found: $pattern" >&2
@@ -155,7 +154,7 @@ for pattern in \
     exit 6
   fi
 done
-echo "PASS: NNUE object contains vector ADD/SUB, signed min/max, 16-bit multiply, widening multiply, pairwise ADD, and horizontal ADD."
+echo "PASS: NNUE object contains vector ADD/SUB, signed min/max, 16-bit multiply, fused widening MAC (SMLAL/SMLAL2), and horizontal ADD."
 
 printf '\n=== Verify runtime dependencies ===\n'
 "$READELF" -d "$OUTPUT" > "$DIST_DIR/dynamic-section.txt"
@@ -181,13 +180,14 @@ Optimization flags: -O3 -ffast-math -DNDEBUG -pthread -fno-strict-aliasing
 Network: src/default.nn
 Network bytes: ${ACTUAL_NET_BYTES}
 Network SHA-256: ${ACTUAL_NET_SHA256}
-Pinned fork network SHA-256: ${EXPECTED_NET_SHA256}
-SIMD backend: explicit AArch64 NEON intrinsics (no scalar NNUE fallback on AArch64)
+Pinned repository network SHA-256: ${EXPECTED_NET_SHA256}
+SIMD backend: AArch64 NEON with fused widening SMLAL/SMLAL2 NNUE accumulation (no scalar NNUE fallback on AArch64)
 DotProd: not implemented; this source uses signed 16-bit NNUE arithmetic
 EOF
 
-# Ensure the chosen date is embedded in the executable's UCI identity.
-if ! strings "$OUTPUT" | grep -Fq "Peacekeeper v${UCI_DATE}"; then
+# Avoid a pipefail/SIGPIPE false-negative from `strings | grep -q` on a large binary.
+strings "$OUTPUT" > "$DIST_DIR/executable-strings.txt"
+if ! grep -Fq "Peacekeeper v${UCI_DATE}" "$DIST_DIR/executable-strings.txt"; then
   echo "ERROR: requested UCI date was not found in the executable." >&2
   exit 8
 fi
