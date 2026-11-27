@@ -185,13 +185,15 @@ SIMD backend: AArch64 NEON with fused widening SMLAL/SMLAL2 NNUE accumulation (n
 DotProd: not implemented; this source uses signed 16-bit NNUE arithmetic
 EOF
 
-# Avoid a pipefail/SIGPIPE false-negative from `strings | grep -q` on a large binary.
+# The UCI name is emitted from adjacent compile-time string literals; C++ concatenates them.
+# Capture strings once so validation does not create a pipefail/SIGPIPE false-negative.
 strings "$OUTPUT" > "$DIST_DIR/executable-strings.txt"
-if ! grep -Fq "Peacekeeper v${UCI_DATE}" "$DIST_DIR/executable-strings.txt"; then
-  echo "ERROR: requested UCI date was not found in the executable." >&2
+if ! grep -Fqx "id name Peacekeeper v${UCI_DATE}" "$DIST_DIR/executable-strings.txt"; then
+  echo "ERROR: requested UCI name/date was not found in the executable." >&2
+  echo "Expected: id name Peacekeeper v${UCI_DATE}" >&2
   exit 8
 fi
-echo "PASS: UCI build date is embedded in the executable."
+echo "PASS: exact UCI engine name/date is embedded in the executable."
 
 printf '\n=== Build complete ===\n'
 file "$OUTPUT"

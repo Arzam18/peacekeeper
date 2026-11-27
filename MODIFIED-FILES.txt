@@ -11,6 +11,7 @@ Apply these repository-relative paths to the Android source tree:
 - src/nnue.cpp (fused NEON SMLAL/SMLAL2 accumulation)
 - src/simd.h (NEON fused widening-MAC helper)
 - src/stack_thread.h (custom 32 MiB stack only on Android)
+- src/uci.h (compile-time adjacent literal concatenation for exact UCI identity)
 - ANDROID-ARM64-COMPILATION.md
 - ANDROID_NETWORK_HASH_FIX.md
 - ANDROID_COMPARISON_AND_BUILD_NOTES.md
