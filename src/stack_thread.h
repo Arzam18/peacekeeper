@@ -1,8 +1,9 @@
 #ifndef PEACEKEEPER_STACK_THREAD
 #define PEACEKEEPER_STACK_THREAD
 
-#if defined(_WIN32)
-// Keep the upstream Windows build working; the custom stack is for Android/POSIX.
+#if !defined(__ANDROID__)
+// Preserve the platform's normal std::thread behavior everywhere except
+// Android, where the small default pthread stack caused deep-search crashes.
 #include <thread>
 using StackThread = std::thread;
 #else
@@ -14,13 +15,14 @@ using StackThread = std::thread;
 #include <utility>
 
 /*
- * Android/bionic pthread stacks are much smaller than the 32 MiB stack size
- * the original project requested for its executable. The search worker keeps
- * the same callable and arguments as std::thread, but receives that stack
- * budget explicitly. The large NNUE accumulator is separately heap-allocated
- * in iterative_deepening(), so this stack remains available for recursion.
+ * Android/bionic pthread stacks can be too small for Peacekeeper's recursive
+ * search. Engine-owned Android workers receive the same 32 MiB stack budget
+ * as the original Windows executable intended. The ~786 KiB NNUE accumulator
+ * is separately heap-allocated in iterative_deepening().
  *
- * The stack reservation is virtual address space; pages are committed on use.
+ * This wrapper preserves std::thread's constructor, join, detach, move, and
+ * destructor semantics for the uses in main.cpp. Other platforms use the
+ * native std::thread implementation above.
  */
 constexpr std::size_t PEACEKEEPER_THREAD_STACK_SIZE = 32ull * 1024ull * 1024ull;
 
@@ -30,18 +32,13 @@ private:
     bool joinable_{false};
 
     static void* entry(void* arg) {
-        std::function<void()>* task =
-            static_cast<std::function<void()>*>(arg);
-
+        std::function<void()>* task = static_cast<std::function<void()>*>(arg);
         try {
             (*task)();
         } catch (...) {
-            // A std::thread exception would terminate the process as well.
-            // Do not let an exception escape through the pthread ABI.
             delete task;
             std::terminate();
         }
-
         delete task;
         return nullptr;
     }
@@ -51,10 +48,7 @@ public:
 
     template <class Function, class... Args>
     explicit StackThread(Function&& function, Args&&... args) {
-        start(
-            std::bind(
-                std::forward<Function>(function),
-                std::forward<Args>(args)...));
+        start(std::bind(std::forward<Function>(function), std::forward<Args>(args)...));
     }
 
     StackThread(const StackThread&) = delete;
@@ -67,9 +61,7 @@ public:
 
     StackThread& operator=(StackThread&& other) noexcept {
         if (this != &other) {
-            if (joinable_) {
-                std::terminate();
-            }
+            if (joinable_) std::terminate();
             thread_ = other.thread_;
             joinable_ = other.joinable_;
             other.joinable_ = false;
@@ -78,21 +70,13 @@ public:
     }
 
     ~StackThread() {
-        // Match std::thread's safety rule: an accidentally destroyed
-        // joinable thread terminates instead of silently detaching.
-        if (joinable_) {
-            std::terminate();
-        }
+        if (joinable_) std::terminate();
     }
 
     template <class Callable>
     void start(Callable&& callable) {
-        if (joinable_) {
-            std::terminate();
-        }
-
-        auto* task = new std::function<void()>(
-            std::forward<Callable>(callable));
+        if (joinable_) std::terminate();
+        auto* task = new std::function<void()>(std::forward<Callable>(callable));
 
         pthread_attr_t attr;
         if (pthread_attr_init(&attr) != 0) {
@@ -113,50 +97,31 @@ public:
 
         const int rc = pthread_create(&thread_, &attr, &StackThread::entry, task);
         pthread_attr_destroy(&attr);
-
         if (rc != 0) {
             delete task;
             throw std::runtime_error("pthread_create failed");
         }
-
         joinable_ = true;
     }
 
-    bool joinable() const noexcept {
-        return joinable_;
-    }
+    bool joinable() const noexcept { return joinable_; }
 
     void join() {
-        if (!joinable_) {
-            return;
-        }
-
+        if (!joinable_) return;
         const int rc = pthread_join(thread_, nullptr);
-        if (rc != 0) {
-            throw std::runtime_error("pthread_join failed");
-        }
-
+        if (rc != 0) throw std::runtime_error("pthread_join failed");
         joinable_ = false;
     }
 
     void detach() {
-        if (!joinable_) {
-            return;
-        }
-
+        if (!joinable_) return;
         const int rc = pthread_detach(thread_);
-        if (rc != 0) {
-            throw std::runtime_error("pthread_detach failed");
-        }
-
+        if (rc != 0) throw std::runtime_error("pthread_detach failed");
         joinable_ = false;
     }
 
-    pthread_t native_handle() const noexcept {
-        return thread_;
-    }
+    pthread_t native_handle() const noexcept { return thread_; }
 };
+#endif // !__ANDROID__
 
-#endif // _WIN32
-
-#endif
+#endif // PEACEKEEPER_STACK_THREAD

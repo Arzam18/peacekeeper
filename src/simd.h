@@ -85,6 +85,18 @@ inline register_type register_madd_16(register_type a, register_type b) {
     return vreinterpretq_s16_s32(vpaddq_s32(lo, hi));
 }
 
+/*
+ * Fused NNUE dot-product accumulation.
+ * Instead of materializing pairwise products and then adding that vector,
+ * accumulate the low and high halves directly into four 32-bit lanes.
+ * The final horizontal sum is the same modulo-2^32 sum as _mm*_madd_epi16.
+ */
+inline int32x4_t register_madd_accumulate_16(
+    int32x4_t accumulator, register_type a, register_type b) {
+    accumulator = vmlal_s16(accumulator, vget_low_s16(a), vget_low_s16(b));
+    return vmlal_high_s16(accumulator, a, b);
+}
+
 inline int32_t register_sum_32(register_type reg) {
     return vaddvq_s32(vreinterpretq_s32_s16(reg));
 }

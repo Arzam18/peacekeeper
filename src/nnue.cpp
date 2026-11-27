@@ -212,13 +212,51 @@ void NNUE::refresh_side(int side, Position& position) {
 
 i32 NNUE::evaluate(bool side) {
     Accumulator &accumulator = accumulator_stack[current_accumulator];
-#ifdef SIMD
+#ifdef PEACEKEEPER_NEON
+    const register_type screlu_min{};
+    const register_type screlu_max = register_set_16(input_quantization);
+    const register_type* accumulator_us = reinterpret_cast<const register_type*>(accumulator[side].data());
+    const register_type* accumulator_them = reinterpret_cast<const register_type*>(accumulator[!side].data());
+    const register_type* weights = reinterpret_cast<const register_type*>(hidden_weights.data());
+    constexpr int vector_count = hidden_size / I16_STRIDE;
+    static_assert(vector_count % 4 == 0, "NEON NNUE loop must be divisible by four vectors");
+
+    // Four independent accumulators hide the latency of the widening MACs.
+    // The same four sums cover both perspectives; only the accumulation
+    // grouping changes, not the mathematical dot product or quantization.
+    int32x4_t res0{};
+    int32x4_t res1{};
+    int32x4_t res2{};
+    int32x4_t res3{};
+    auto accumulate = [&](int32x4_t& sum, register_type values, register_type weight) {
+        const register_type clipped = register_min_16(
+            register_max_16(values, screlu_min), screlu_max);
+        const register_type squared = register_mul_16(clipped, clipped);
+        sum = register_madd_accumulate_16(sum, squared, weight);
+    };
+
+    for (int i = 0; i < vector_count; i += 4) {
+        accumulate(res0, accumulator_us[i + 0], weights[i + 0]);
+        accumulate(res1, accumulator_us[i + 1], weights[i + 1]);
+        accumulate(res2, accumulator_us[i + 2], weights[i + 2]);
+        accumulate(res3, accumulator_us[i + 3], weights[i + 3]);
+
+        accumulate(res0, accumulator_them[i + 0], weights[i + vector_count + 0]);
+        accumulate(res1, accumulator_them[i + 1], weights[i + vector_count + 1]);
+        accumulate(res2, accumulator_them[i + 2], weights[i + vector_count + 2]);
+        accumulate(res3, accumulator_them[i + 3], weights[i + vector_count + 3]);
+    }
+
+    const int32x4_t res = vaddq_s32(vaddq_s32(res0, res1), vaddq_s32(res2, res3));
+    i32 output = vaddvq_s32(res) + (hidden_bias[0] * input_quantization);
+#elif defined(SIMD)
+    // Keep the original x86 AVX2/AVX-512 implementation unchanged.
     const register_type screlu_min{};
     const register_type screlu_max = register_set_16(input_quantization);
     register_type res{};
-    const register_type* accumulator_us = reinterpret_cast<register_type*>(accumulator[side].data());
-    const register_type* accumulator_them = reinterpret_cast<register_type*>(accumulator[!side].data());
-    const register_type* weights = reinterpret_cast<register_type*>(hidden_weights.data());
+    const register_type* accumulator_us = reinterpret_cast<const register_type*>(accumulator[side].data());
+    const register_type* accumulator_them = reinterpret_cast<const register_type*>(accumulator[!side].data());
+    const register_type* weights = reinterpret_cast<const register_type*>(hidden_weights.data());
     for (int i = 0; i < hidden_size / I16_STRIDE; ++i) {
         const register_type clipped = register_min_16(register_max_16(accumulator_us[i], screlu_min), screlu_max);
         res = register_add_32(res, register_madd_16(register_mul_16(clipped, clipped), weights[i]));
