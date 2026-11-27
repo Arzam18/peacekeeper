@@ -8,17 +8,21 @@ engine runtime and its contents are not required on the phone.
 Called by `.github/workflows/android.yml` after the workflow installs Android
 NDK r27c. It:
 
-1. Checks that `src/default.nn` exists and has the exact byte length required
-   by the tensor dimensions declared in `src/nnue.h` (18,883,588 bytes).
-2. Calculates and records the network SHA-256. By default it uses the network
-   already present in the checked-out repository; it never downloads, replaces,
-   or generates weights.
-3. Optionally compares the hash against `PEACEKEEPER_EXPECTED_NET_SHA256` when
-   that environment variable is explicitly configured.
-4. Compiles all `src/*.cpp` files for Android AArch64 with NEON, links the UCI
-   executable, then checks the ELF/PIE type, expected NEON instructions, and
-   runtime library dependencies.
-5. Packages the executable and its checksum into `build/`.
+1. Requires the existing repository network at `src/default.nn` and checks its
+   exact 18,883,588-byte size.
+2. Verifies the repository's expected active-network SHA-256:
+   `4e65641f0a32034822d514f959a7ac101cc70491fb4dfdd4a8368a9c6e7524d8`.
+3. Compiles all `src/*.cpp` files for Android AArch64 with baseline NEON, links
+   the UCI executable, then checks the ELF/PIE type, NEON arithmetic
+   instructions, and runtime library dependencies.
+4. Records the network hash, toolchain, and build flags in `dist/`.
+
+The original-source ZIP supplied for this audit contains a same-sized
+`src/default.nn` file that is entirely zero-filled; it is not a trained model and
+is deliberately not copied into this patch. Keep the repository's trained
+network unchanged. The Android build fails if its hash differs, preventing an
+unnoticed model substitution. Do not remove or bypass this check for strength
+comparisons.
 
 Run locally with `ANDROID_NDK_HOME` pointing to an installed NDK r27c:
 
@@ -26,12 +30,4 @@ Run locally with `ANDROID_NDK_HOME` pointing to an installed NDK r27c:
 bash scripts/build-android.sh
 ```
 
-To pin a specific network revision, set the expected SHA-256 first:
-
-```sh
-PEACEKEEPER_EXPECTED_NET_SHA256=<sha256> bash scripts/build-android.sh
-```
-
-The build script does not certify that arbitrary same-sized bytes are trained
-weights. Only use a `src/default.nn` file belonging to the Peacekeeper model
-revision being built. The script records its hash so builds can be reproduced.
+The build script does not download, replace, or generate weights.
