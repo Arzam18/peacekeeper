@@ -38,7 +38,7 @@ inline void print_info(std::ostream& out) {
 #ifdef PEACEKEEPER_BUILD_DATE
     // Android builds stamp the selected workflow_dispatch date into the UCI
     // identity. The upstream VERSION macro remains independent of this date.
-    out << "id name Peacekeeper v" << PEACEKEEPER_BUILD_DATE << '\n';
+    out << "id name Peacekeeper v" PEACEKEEPER_BUILD_DATE << '\n';
 #else
     if (VERSION == -1) { //special case for OB makefile compile
         out << "id name Peacekeeper vOB\n";
